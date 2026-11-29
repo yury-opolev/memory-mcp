@@ -20,7 +20,14 @@ public interface IMemoryService
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An <see cref="IngestResult"/> indicating success or duplicate rejection
     /// with details of all similar memories found.</returns>
-    Task<IngestResult> IngestAsync(string content, string? title = null, List<string>? tags = null, bool force = false, CancellationToken cancellationToken = default);
+    Task<IngestResult> IngestAsync(string content, string? title = null, List<string>? tags = null, bool force = false, CancellationToken cancellationToken = default) =>
+        this.IngestAsync(content, title, tags, force, sources: null, cancellationToken);
+
+    /// <summary>
+    /// Same as <see cref="IngestAsync(string, string?, List{string}?, bool, CancellationToken)"/> and records
+    /// <paramref name="sources"/>: opaque references to where the memory came from (null or empty = none).
+    /// </summary>
+    Task<IngestResult> IngestAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Retrieves a memory by its ID, including full content.
@@ -39,7 +46,24 @@ public interface IMemoryService
     /// <param name="tags">New tags (null to leave unchanged).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The updated memory result.</returns>
-    Task<MemoryResult?> UpdateAsync(string memoryId, string? content = null, string? title = null, List<string>? tags = null, CancellationToken cancellationToken = default);
+    Task<MemoryResult?> UpdateAsync(string memoryId, string? content = null, string? title = null, List<string>? tags = null, CancellationToken cancellationToken = default) =>
+        this.UpdateAsync(memoryId, content, title, tags, sources: null, cancellationToken);
+
+    /// <summary>
+    /// Same as <see cref="UpdateAsync(string, string?, string?, List{string}?, CancellationToken)"/> and, when
+    /// <paramref name="sources"/> is not null, replaces the memory's sources with it. Null keeps the existing
+    /// sources (also when the content changes). A sources-only update neither re-embeds nor changes
+    /// <c>UpdatedAt</c>.
+    /// </summary>
+    Task<MemoryResult?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ids of the memories that have at least one of <paramref name="sources"/> among their sources
+    /// (exact string match; "has any source").
+    /// </summary>
+    /// <param name="sources">The references to look for.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<IReadOnlyList<string>> FindWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes a memory and all its chunks.

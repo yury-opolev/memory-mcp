@@ -33,7 +33,10 @@ public class MemoryService : IMemoryService
         this.logger = logger;
     }
 
-    public async Task<IngestResult> IngestAsync(string content, string? title = null, List<string>? tags = null, bool force = false, CancellationToken cancellationToken = default)
+    public Task<IngestResult> IngestAsync(string content, string? title = null, List<string>? tags = null, bool force = false, CancellationToken cancellationToken = default) =>
+        this.IngestAsync(content, title, tags, force, sources: null, cancellationToken);
+
+    public async Task<IngestResult> IngestAsync(string content, string? title, List<string>? tags, bool force, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(content))
         {
@@ -82,6 +85,7 @@ public class MemoryService : IMemoryService
         var memoryId = Guid.NewGuid().ToString();
         var now = DateTimeOffset.UtcNow;
         var resolvedTags = tags ?? [];
+        var resolvedSources = sources?.ToList() ?? [];
 
         // Chunk the content
         var chunkInfos = this.chunking.Chunk(content);
@@ -108,6 +112,7 @@ public class MemoryService : IMemoryService
             Length = ci.Length,
             Title = title,
             Tags = resolvedTags,
+            Sources = resolvedSources,
             CreatedAt = now,
             UpdatedAt = now,
         }).ToList();
@@ -124,7 +129,10 @@ public class MemoryService : IMemoryService
         return await this.store.GetMemoryAsync(memoryId, cancellationToken);
     }
 
-    public async Task<MemoryResult?> UpdateAsync(string memoryId, string? content = null, string? title = null, List<string>? tags = null, CancellationToken cancellationToken = default)
+    public Task<MemoryResult?> UpdateAsync(string memoryId, string? content = null, string? title = null, List<string>? tags = null, CancellationToken cancellationToken = default) =>
+        this.UpdateAsync(memoryId, content, title, tags, sources: null, cancellationToken);
+
+    public async Task<MemoryResult?> UpdateAsync(string memoryId, string? content, string? title, List<string>? tags, IReadOnlyList<string>? sources, CancellationToken cancellationToken = default)
     {
         if (!await this.store.ExistsAsync(memoryId, cancellationToken))
         {
@@ -143,6 +151,7 @@ public class MemoryService : IMemoryService
 
             var resolvedTitle = title ?? existing.Title;
             var resolvedTags = tags ?? existing.Tags;
+            var resolvedSources = sources?.ToList() ?? existing.Sources;
             var now = DateTimeOffset.UtcNow;
 
             // Delete old chunks and vectors
@@ -165,6 +174,7 @@ public class MemoryService : IMemoryService
                 Length = ci.Length,
                 Title = resolvedTitle,
                 Tags = resolvedTags,
+                Sources = resolvedSources,
                 CreatedAt = existing.CreatedAt,
                 UpdatedAt = now,
             }).ToList();
@@ -175,13 +185,28 @@ public class MemoryService : IMemoryService
         }
         else
         {
-            // Metadata-only update (title and/or tags)
-            var now = DateTimeOffset.UtcNow;
-            await this.store.UpdateMetadataAsync(memoryId, title, tags, now, cancellationToken);
+            // Metadata-only update (title, tags and/or sources)
+            if (title is not null || tags is not null || sources is null)
+            {
+                var now = DateTimeOffset.UtcNow;
+                await this.store.UpdateMetadataAsync(memoryId, title, tags, now, cancellationToken);
+            }
+
+            if (sources is not null)
+            {
+                await this.store.SetSourcesAsync(memoryId, sources, cancellationToken);
+            }
+
             this.logger.LogInformation("Updated memory {MemoryId} metadata.", memoryId);
         }
 
         return await this.store.GetMemoryAsync(memoryId, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<string>> FindWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        return this.store.FindMemoryIdsWithAnySourceAsync(sources, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(string memoryId, CancellationToken cancellationToken = default)

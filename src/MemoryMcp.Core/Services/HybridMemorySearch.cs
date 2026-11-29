@@ -185,6 +185,7 @@ public sealed class HybridMemorySearch : IHybridMemorySearch
             Title = memory.Title,
             Content = memory.Content,
             Tags = memory.Tags,
+            Sources = memory.Sources,
             CreatedAt = memory.CreatedAt,
             UpdatedAt = memory.UpdatedAt,
             Score = 0,
