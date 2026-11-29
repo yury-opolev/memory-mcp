@@ -66,6 +66,16 @@ public interface IMemoryService
     Task<IReadOnlyList<string>> FindWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Atomically adds <paramref name="sources"/> to a memory's sources (each value once, at most
+    /// <paramref name="maxCount"/>, oldest dropped). Does not re-embed or change <c>UpdatedAt</c>. Concurrent
+    /// additions never lose each other. Returns true when the memory exists.
+    /// </summary>
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default);
+
+    /// <summary>Atomically removes <paramref name="sources"/> from a memory's sources. Returns true when the memory exists.</summary>
+    Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Deletes a memory and all its chunks.
     /// </summary>
     /// <param name="memoryId">The memory identifier.</param>

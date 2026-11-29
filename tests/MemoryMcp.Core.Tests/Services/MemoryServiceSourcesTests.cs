@@ -81,8 +81,8 @@ public sealed class MemoryServiceSourcesTests
         await this.service.UpdateAsync("m1", null, null, null, ["a", "b"], Ct);
 
         await this.store.Received(1).SetSourcesAsync("m1", Arg.Is<IReadOnlyList<string>>(s => s.SequenceEqual(new[] { "a", "b" })), Arg.Any<CancellationToken>());
-        await this.store.DidNotReceiveWithAnyArgs().UpdateMetadataAsync(default!, default, default, default, default);
-        await this.embedding.DidNotReceiveWithAnyArgs().EmbedBatchAsync(default!, default);
+        await this.store.DidNotReceiveWithAnyArgs().UpdateMetadataAsync(default!, default, default, default, Ct);
+        await this.embedding.DidNotReceiveWithAnyArgs().EmbedBatchAsync(default!, Ct);
     }
 
     [Fact]
@@ -92,8 +92,27 @@ public sealed class MemoryServiceSourcesTests
 
         await this.service.UpdateAsync("m1", title: "new title", cancellationToken: Ct);
 
-        await this.store.DidNotReceiveWithAnyArgs().SetSourcesAsync(default!, default!, default);
+        await this.store.DidNotReceiveWithAnyArgs().SetSourcesAsync(default!, default!, Ct);
         await this.store.Received(1).UpdateMetadataAsync("m1", "new title", null, Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_Values_DelegatesAtomicUnionToStore()
+    {
+        this.store.AddSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), 20, Arg.Any<CancellationToken>()).Returns(true);
+
+        Assert.True(await this.service.AddSourcesAsync("m1", ["a"], 20, Ct));
+
+        await this.store.Received(1).AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "a"), 20, Arg.Any<CancellationToken>());
+        await this.store.DidNotReceiveWithAnyArgs().SetSourcesAsync(default!, default!, Ct);
+    }
+
+    [Fact]
+    public async Task RemoveSourcesAsync_Values_DelegatesToStore()
+    {
+        this.store.RemoveSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        Assert.True(await this.service.RemoveSourcesAsync("m1", ["a"], Ct));
     }
 
     [Fact]

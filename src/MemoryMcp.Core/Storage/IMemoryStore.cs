@@ -51,6 +51,18 @@ public interface IMemoryStore
     Task<bool> SetSourcesAsync(string memoryId, IReadOnlyList<string> sources, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Atomically appends <paramref name="sources"/> to a memory's sources in one statement: each value kept
+    /// once at its first position, then only the newest <paramref name="maxCount"/> kept (oldest dropped).
+    /// Does not change <c>UpdatedAt</c>. Concurrent additions never lose each other.
+    /// </summary>
+    /// <returns>True when the memory exists.</returns>
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default);
+
+    /// <summary>Atomically removes every value in <paramref name="sources"/> from a memory's sources (order kept).</summary>
+    /// <returns>True when the memory exists.</returns>
+    Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Ids of the memories whose sources contain at least one of <paramref name="sources"/> (exact,
     /// case-sensitive string match). Empty when <paramref name="sources"/> is empty.
     /// </summary>

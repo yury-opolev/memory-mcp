@@ -112,6 +112,74 @@ public sealed class SqliteVecMemoryStoreSourcesTests : IDisposable
     }
 
     [Fact]
+    public async Task AddSourcesAsync_NewAndDuplicateValues_AppendsOnceInOrder()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a", "b"], chunkCount: 2);
+
+        Assert.True(await this.store.AddSourcesAsync("m1", ["b", "c", "d"], 20, Ct));
+
+        Assert.Equal(["a", "b", "c", "d"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+        Assert.Equal(2, await this.CountChunksWithSourcesAsync("m1", "[\"a\",\"b\",\"c\",\"d\"]"));
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_OverMax_DropsOldest()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a", "b", "c"]);
+
+        await this.store.AddSourcesAsync("m1", ["d", "e"], 4, Ct);
+
+        Assert.Equal(["b", "c", "d", "e"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_SuccessiveAdditions_AllKept()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: []);
+
+        foreach (var value in new[] { "x", "y", "z" })
+        {
+            await this.store.AddSourcesAsync("m1", [value], 20, Ct);
+        }
+
+        Assert.Equal(["x", "y", "z"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_UnknownMemory_ReturnsFalse()
+    {
+        await this.store.InitializeAsync(Ct);
+
+        Assert.False(await this.store.AddSourcesAsync("missing", ["x"], 20, Ct));
+    }
+
+    [Fact]
+    public async Task RemoveSourcesAsync_SomeValues_RemovesThemKeepingOrder()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a", "b", "c", "d"], chunkCount: 2);
+
+        Assert.True(await this.store.RemoveSourcesAsync("m1", ["b", "d", "zzz"], Ct));
+
+        Assert.Equal(["a", "c"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+        Assert.Equal(2, await this.CountChunksWithSourcesAsync("m1", "[\"a\",\"c\"]"));
+    }
+
+    [Fact]
+    public async Task RemoveSourcesAsync_AllValues_LeavesEmptyList()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a"]);
+
+        await this.store.RemoveSourcesAsync("m1", ["a"], Ct);
+
+        Assert.Empty((await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
     public async Task FindMemoryIdsWithAnySourceAsync_MixedMemories_ReturnsOnlyMatches()
     {
         await this.store.InitializeAsync(Ct);

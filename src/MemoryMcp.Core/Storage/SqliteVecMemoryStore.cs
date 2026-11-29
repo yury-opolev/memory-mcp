@@ -389,6 +389,57 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
+    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
+        using var cmd = this.connection.CreateCommand();
+
+        // One statement, so a concurrent addition cannot be lost between a read and a write. Existing values
+        // keep their position; new ones follow in order; the oldest are dropped beyond maxCount.
+        cmd.CommandText = """
+            UPDATE chunks SET Sources = (
+                SELECT json_group_array(value) FROM (
+                    SELECT value FROM (
+                        SELECT value, MIN(ord) AS ord FROM (
+                            SELECT e.value AS value, e.key AS ord FROM json_each(chunks.Sources) e
+                            UNION ALL
+                            SELECT a.value, 1000000 + a.key FROM json_each(@sources) a
+                        )
+                        GROUP BY value
+                        ORDER BY ord DESC
+                        LIMIT @max
+                    )
+                    ORDER BY ord
+                )
+            )
+            WHERE MemoryId = @memoryId
+            """;
+        cmd.Parameters.AddWithValue("@memoryId", memoryId);
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        cmd.Parameters.AddWithValue("@max", maxCount);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        using var cmd = this.connection.CreateCommand();
+        cmd.CommandText = """
+            UPDATE chunks SET Sources = (
+                SELECT json_group_array(value) FROM (
+                    SELECT e.value AS value FROM json_each(chunks.Sources) e
+                    WHERE e.value NOT IN (SELECT value FROM json_each(@sources))
+                    ORDER BY e.key
+                )
+            )
+            WHERE MemoryId = @memoryId
+            """;
+        cmd.Parameters.AddWithValue("@memoryId", memoryId);
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
     public async Task<IReadOnlyList<string>> FindMemoryIdsWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sources);
