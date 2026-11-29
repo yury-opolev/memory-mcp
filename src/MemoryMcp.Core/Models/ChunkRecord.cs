@@ -42,6 +42,13 @@ public class ChunkRecord
     public List<string> Tags { get; set; } = [];
 
     /// <summary>
+    /// Opaque references to where the memory came from. The library stores, returns, replaces and
+    /// filters them and never interprets them. Stored as a JSON array in SQLite and duplicated
+    /// across all chunks of the same memory, like <see cref="Tags"/>.
+    /// </summary>
+    public List<string> Sources { get; set; } = [];
+
+    /// <summary>
     /// When the memory was first created.
     /// </summary>
     public DateTimeOffset CreatedAt { get; set; }
@@ -87,6 +94,9 @@ public class MemoryResult
     public string? Title { get; set; }
     public required string Content { get; set; }
     public List<string> Tags { get; set; } = [];
+
+    /// <summary>Opaque references to where the memory came from (see <see cref="ChunkRecord.Sources"/>).</summary>
+    public List<string> Sources { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }
@@ -100,6 +110,9 @@ public class SearchResult
     public string? Title { get; set; }
     public required string Content { get; set; }
     public List<string> Tags { get; set; } = [];
+
+    /// <summary>Opaque references to where the memory came from (see <see cref="ChunkRecord.Sources"/>).</summary>
+    public List<string> Sources { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 

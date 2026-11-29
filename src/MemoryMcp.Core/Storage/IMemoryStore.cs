@@ -41,6 +41,24 @@ public interface IMemoryStore
     Task UpdateMetadataAsync(string memoryId, string? title, List<string>? tags, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Replaces the sources of every chunk of a memory. The list is opaque to the store. Does not change
+    /// <c>UpdatedAt</c>: recording where a memory came from is not an edit of the memory.
+    /// </summary>
+    /// <param name="memoryId">The memory identifier.</param>
+    /// <param name="sources">The new list (may be empty).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>True when the memory exists.</returns>
+    Task<bool> SetSourcesAsync(string memoryId, IReadOnlyList<string> sources, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ids of the memories whose sources contain at least one of <paramref name="sources"/> (exact,
+    /// case-sensitive string match). Empty when <paramref name="sources"/> is empty.
+    /// </summary>
+    /// <param name="sources">The references to look for.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<IReadOnlyList<string>> FindMemoryIdsWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Deletes all chunks, vectors, and the content file for a memory.
     /// </summary>
     /// <param name="memoryId">The memory identifier.</param>

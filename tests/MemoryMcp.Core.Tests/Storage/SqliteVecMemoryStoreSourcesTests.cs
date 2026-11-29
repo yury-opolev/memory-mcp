@@ -1,0 +1,188 @@
+using MemoryMcp.Core.Configuration;
+using MemoryMcp.Core.Models;
+using MemoryMcp.Core.Security;
+using MemoryMcp.Core.Storage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace MemoryMcp.Core.Tests.Storage;
+
+/// <summary>Sources: an opaque list of reference strings kept on every chunk of a memory, like Tags.</summary>
+public sealed class SqliteVecMemoryStoreSourcesTests : IDisposable
+{
+    private readonly string tempDir;
+    private readonly IOptions<MemoryMcpOptions> options;
+    private SqliteVecMemoryStore store;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public SqliteVecMemoryStoreSourcesTests()
+    {
+        this.tempDir = Path.Combine(Path.GetTempPath(), $"memorymcp_sources_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(this.tempDir);
+        this.options = Options.Create(new MemoryMcpOptions
+        {
+            DataDirectory = this.tempDir,
+            MemoriesSubdirectory = "memories",
+            DatabaseFileName = "test.db",
+            Ollama = new OllamaOptions { Dimensions = 4 },
+        });
+        this.store = this.NewStore();
+    }
+
+    public void Dispose()
+    {
+        this.store.Dispose();
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            Directory.Delete(this.tempDir, recursive: true);
+        }
+        catch (IOException)
+        {
+            // best effort
+        }
+    }
+
+    [Fact]
+    public async Task InitializeAsync_ExistingDatabaseWithoutSources_AddsColumnWithEmptyDefault()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a"]);
+        this.store.Dispose();
+        SqliteConnection.ClearAllPools();
+        await this.ExecuteRawAsync("ALTER TABLE chunks DROP COLUMN Sources;");
+
+        this.store = this.NewStore();
+        await this.store.InitializeAsync(Ct);
+
+        var memory = await this.store.GetMemoryAsync("m1", Ct);
+        Assert.NotNull(memory);
+        Assert.Empty(memory.Sources);
+        await this.StoreAsync("m2", sources: ["b"]);
+        Assert.Equal(["b"], (await this.store.GetMemoryAsync("m2", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_RunTwice_IsIdempotent()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a"]);
+
+        await this.store.InitializeAsync(Ct);
+
+        Assert.Equal(["a"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task StoreMemoryAsync_WithSources_RoundTripsOnEveryChunk()
+    {
+        await this.store.InitializeAsync(Ct);
+
+        await this.StoreAsync("m1", sources: ["ref-1", "ref-2"], chunkCount: 3);
+
+        Assert.Equal(["ref-1", "ref-2"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+        Assert.Equal(3, await this.CountChunksWithSourcesAsync("m1", "[\"ref-1\",\"ref-2\"]"));
+    }
+
+    [Fact]
+    public async Task SetSourcesAsync_ExistingMemory_ReplacesListAndKeepsUpdatedAt()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["old"], chunkCount: 2);
+        var before = (await this.store.GetMemoryAsync("m1", Ct))!.UpdatedAt;
+
+        var found = await this.store.SetSourcesAsync("m1", ["new-1", "new-2"], Ct);
+
+        Assert.True(found);
+        var memory = (await this.store.GetMemoryAsync("m1", Ct))!;
+        Assert.Equal(["new-1", "new-2"], memory.Sources);
+        Assert.Equal(before, memory.UpdatedAt);
+        Assert.Equal(2, await this.CountChunksWithSourcesAsync("m1", "[\"new-1\",\"new-2\"]"));
+    }
+
+    [Fact]
+    public async Task SetSourcesAsync_UnknownMemory_ReturnsFalse()
+    {
+        await this.store.InitializeAsync(Ct);
+
+        Assert.False(await this.store.SetSourcesAsync("missing", ["x"], Ct));
+    }
+
+    [Fact]
+    public async Task FindMemoryIdsWithAnySourceAsync_MixedMemories_ReturnsOnlyMatches()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a", "b"], chunkCount: 2);
+        await this.StoreAsync("m2", sources: ["c"]);
+        await this.StoreAsync("m3", sources: []);
+
+        var ids = await this.store.FindMemoryIdsWithAnySourceAsync(["b", "c", "zzz"], Ct);
+
+        Assert.Equal(["m1", "m2"], ids.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task FindMemoryIdsWithAnySourceAsync_EmptySet_ReturnsNothing()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a"]);
+
+        Assert.Empty(await this.store.FindMemoryIdsWithAnySourceAsync([], Ct));
+    }
+
+    [Fact]
+    public async Task SearchAsync_StoredSources_AreReturned()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["a"]);
+
+        var results = await this.store.SearchAsync([1f, 0f, 0f, 0f], 5, cancellationToken: Ct);
+
+        Assert.Equal(["a"], Assert.Single(results).Sources);
+    }
+
+    private SqliteVecMemoryStore NewStore() =>
+        new(this.options, new NullContentEncryptor(), NullLogger<SqliteVecMemoryStore>.Instance);
+
+    private Task StoreAsync(string memoryId, List<string> sources, int chunkCount = 1)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var chunks = Enumerable.Range(0, chunkCount).Select(i => new ChunkRecord
+        {
+            MemoryId = memoryId,
+            ChunkIndex = i,
+            StartOffset = i * 10,
+            Length = 10,
+            Title = "title",
+            Sources = sources,
+            CreatedAt = now,
+            UpdatedAt = now,
+        }).ToList();
+        var vectors = Enumerable.Range(0, chunkCount).Select(_ => new[] { 1f, 0f, 0f, 0f }).ToList();
+        return this.store.StoreMemoryAsync(memoryId, "some invented content", chunks, vectors, Ct);
+    }
+
+    private async Task ExecuteRawAsync(string sql)
+    {
+        await using var connection = new SqliteConnection($"Data Source={this.options.Value.DatabasePath}");
+        await connection.OpenAsync(Ct);
+        SqliteVecExtension.Load(connection);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(Ct);
+    }
+
+    private async Task<long> CountChunksWithSourcesAsync(string memoryId, string sourcesJson)
+    {
+        await using var connection = new SqliteConnection($"Data Source={this.options.Value.DatabasePath};Mode=ReadOnly");
+        await connection.OpenAsync(Ct);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM chunks WHERE MemoryId = @id AND Sources = @sources";
+        cmd.Parameters.AddWithValue("@id", memoryId);
+        cmd.Parameters.AddWithValue("@sources", sourcesJson);
+        return (long)(await cmd.ExecuteScalarAsync(Ct))!;
+    }
+}
