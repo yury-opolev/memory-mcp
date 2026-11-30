@@ -29,6 +29,14 @@ public class MemoryMcpOptions
     public string MemoriesSubdirectory { get; set; } = "memories";
 
     /// <summary>
+    /// Source references starting with one of these prefixes rank before every other reference when a memory's
+    /// source list is capped (<c>AddSourcesAsync</c>), so provenance markers that guard a memory against automatic
+    /// deletion are not pushed out by newer references (only by more pinned references than the cap allows).
+    /// Default: <c>owner-edit:</c>.
+    /// </summary>
+    public List<string> PinnedSourcePrefixes { get; set; } = ["owner-edit:"];
+
+    /// <summary>
     /// SQLite database file name (created inside DataDirectory).
     /// </summary>
     public string DatabaseFileName { get; set; } = "memory.db";

@@ -396,18 +396,22 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         using var cmd = this.connection.CreateCommand();
 
         // One statement, so a concurrent addition cannot be lost between a read and a write. Existing values
-        // keep their position; new ones follow in order; the oldest are dropped beyond maxCount.
+        // keep their position; new ones follow in order; the oldest are dropped beyond maxCount. Values starting
+        // with a pinned prefix rank before every other value when choosing what to keep, so they are only
+        // dropped when pinned values alone exceed maxCount.
         cmd.CommandText = """
             UPDATE chunks SET Sources = (
                 SELECT json_group_array(value) FROM (
                     SELECT value FROM (
-                        SELECT value, MIN(ord) AS ord FROM (
+                        SELECT u.value AS value, MIN(u.ord) AS ord,
+                               EXISTS (SELECT 1 FROM json_each(@pinned) p WHERE substr(u.value, 1, length(p.value)) = p.value) AS pinned
+                        FROM (
                             SELECT e.value AS value, e.key AS ord FROM json_each(chunks.Sources) e
                             UNION ALL
                             SELECT a.value, 1000000 + a.key FROM json_each(@sources) a
-                        )
-                        GROUP BY value
-                        ORDER BY ord DESC
+                        ) u
+                        GROUP BY u.value
+                        ORDER BY pinned DESC, ord DESC
                         LIMIT @max
                     )
                     ORDER BY ord
@@ -417,6 +421,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
             """;
         cmd.Parameters.AddWithValue("@memoryId", memoryId);
         cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        cmd.Parameters.AddWithValue("@pinned", JsonSerializer.Serialize(this.options.PinnedSourcePrefixes));
         cmd.Parameters.AddWithValue("@max", maxCount);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }

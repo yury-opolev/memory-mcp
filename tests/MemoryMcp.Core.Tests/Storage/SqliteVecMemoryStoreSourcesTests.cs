@@ -135,6 +135,31 @@ public sealed class SqliteVecMemoryStoreSourcesTests : IDisposable
     }
 
     [Fact]
+    public async Task AddSourcesAsync_PinnedPrefixMarker_IsNeverEvictedByTheCap()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["owner-edit:2026-11-28", "a", "b", "c"]);
+
+        await this.store.AddSourcesAsync("m1", ["d", "e", "f"], 4, Ct);
+
+        var sources = (await this.store.GetMemoryAsync("m1", Ct))!.Sources;
+        Assert.Equal(new[] { "d", "e", "f", "owner-edit:2026-11-28" }, sources.Order(StringComparer.Ordinal));
+        Assert.Equal(4, sources.Count);
+        Assert.Equal("owner-edit:2026-11-28", sources[0]);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_ManyMarkersBeyondTheCap_AllKept()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["owner-edit:2026-11-01", "owner-edit:2026-11-02", "a"]);
+
+        await this.store.AddSourcesAsync("m1", ["b"], 2, Ct);
+
+        Assert.Equal(["owner-edit:2026-11-01", "owner-edit:2026-11-02"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
     public async Task AddSourcesAsync_SuccessiveAdditions_AllKept()
     {
         await this.store.InitializeAsync(Ct);
