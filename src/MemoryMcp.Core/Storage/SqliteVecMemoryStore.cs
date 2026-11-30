@@ -110,6 +110,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
                 Tags        TEXT DEFAULT '[]',
                 CreatedAt   TEXT NOT NULL,
                 UpdatedAt   TEXT NOT NULL,
+                Sources     TEXT NOT NULL DEFAULT '[]',
                 PRIMARY KEY (MemoryId, ChunkIndex)
             );
             CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(MemoryId);
@@ -117,6 +118,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
             CREATE INDEX IF NOT EXISTS idx_chunks_updated_at ON chunks(UpdatedAt);
             """;
         await createChunksCmd.ExecuteNonQueryAsync(cancellationToken);
+        await this.AddSourcesColumnAsync(cancellationToken);
 
         // Create sqlite-vec virtual table for vectors
         using var createVecCmd = this.connection.CreateCommand();
@@ -136,6 +138,27 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
             Vector   float[{this.options.Ollama.Dimensions}] distance_metric=cosine
         );
         """;
+
+    /// <summary>
+    /// Adds the <c>Sources</c> column to a database created before it existed. Existing memories get an
+    /// empty list. Idempotent: a database that already has the column is left alone.
+    /// </summary>
+    private async Task AddSourcesColumnAsync(CancellationToken cancellationToken)
+    {
+        using (var infoCmd = this.connection.CreateCommand())
+        {
+            infoCmd.CommandText = "SELECT 1 FROM pragma_table_info('chunks') WHERE name = 'Sources';";
+            if (await infoCmd.ExecuteScalarAsync(cancellationToken) is not null)
+            {
+                return;
+            }
+        }
+
+        using var alterCmd = this.connection.CreateCommand();
+        alterCmd.CommandText = "ALTER TABLE chunks ADD COLUMN Sources TEXT NOT NULL DEFAULT '[]';";
+        await alterCmd.ExecuteNonQueryAsync(cancellationToken);
+        this.logger.LogInformation("Added the Sources column to the memory chunks table.");
+    }
 
     /// <summary>
     /// Schema version 1 means the vector table was rebuilt by sqlite-vec &gt;= 0.1.9. Older releases
@@ -269,8 +292,8 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
                 using var insertChunkCmd = this.connection.CreateCommand();
                 insertChunkCmd.Transaction = transaction;
                 insertChunkCmd.CommandText = """
-                    INSERT INTO chunks (MemoryId, ChunkIndex, StartOffset, Length, Title, Tags, CreatedAt, UpdatedAt)
-                    VALUES (@memoryId, @chunkIndex, @startOffset, @length, @title, @tags, @createdAt, @updatedAt)
+                    INSERT INTO chunks (MemoryId, ChunkIndex, StartOffset, Length, Title, Tags, CreatedAt, UpdatedAt, Sources)
+                    VALUES (@memoryId, @chunkIndex, @startOffset, @length, @title, @tags, @createdAt, @updatedAt, @sources)
                     """;
                 insertChunkCmd.Parameters.AddWithValue("@memoryId", chunk.MemoryId);
                 insertChunkCmd.Parameters.AddWithValue("@chunkIndex", chunk.ChunkIndex);
@@ -278,6 +301,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
                 insertChunkCmd.Parameters.AddWithValue("@length", chunk.Length);
                 insertChunkCmd.Parameters.AddWithValue("@title", (object?)chunk.Title ?? DBNull.Value);
                 insertChunkCmd.Parameters.AddWithValue("@tags", JsonSerializer.Serialize(chunk.Tags));
+                insertChunkCmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(chunk.Sources));
                 insertChunkCmd.Parameters.AddWithValue("@createdAt", chunk.CreatedAt.ToString("o"));
                 insertChunkCmd.Parameters.AddWithValue("@updatedAt", chunk.UpdatedAt.ToString("o"));
                 await insertChunkCmd.ExecuteNonQueryAsync(cancellationToken);
@@ -316,7 +340,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         // Get metadata from first chunk
         using var cmd = this.connection.CreateCommand();
         cmd.CommandText = """
-            SELECT Title, Tags, CreatedAt, UpdatedAt
+            SELECT Title, Tags, CreatedAt, UpdatedAt, Sources
             FROM chunks
             WHERE MemoryId = @memoryId AND ChunkIndex = 0
             """;
@@ -332,6 +356,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         var tags = JsonSerializer.Deserialize<List<string>>(reader.GetString(1)) ?? [];
         var createdAt = DateTimeOffset.Parse(reader.GetString(2));
         var updatedAt = DateTimeOffset.Parse(reader.GetString(3));
+        var sources = ReadSources(reader, 4);
 
         // Read content from file (decrypted if enabled)
         var contentPath = this.GetContentPath(memoryId);
@@ -349,10 +374,107 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
             Title = title,
             Content = content,
             Tags = tags,
+            Sources = sources,
             CreatedAt = createdAt,
             UpdatedAt = updatedAt,
         };
     }
+
+    public async Task<bool> SetSourcesAsync(string memoryId, IReadOnlyList<string> sources, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        using var cmd = this.connection.CreateCommand();
+        cmd.CommandText = "UPDATE chunks SET Sources = @sources WHERE MemoryId = @memoryId";
+        cmd.Parameters.AddWithValue("@memoryId", memoryId);
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
+        using var cmd = this.connection.CreateCommand();
+
+        // One statement, so a concurrent addition cannot be lost between a read and a write. Existing values
+        // keep their position; new ones follow in order; the oldest are dropped beyond maxCount. Values starting
+        // with a pinned prefix rank before every other value when choosing what to keep, so they are only
+        // dropped when pinned values alone exceed maxCount.
+        cmd.CommandText = """
+            UPDATE chunks SET Sources = (
+                SELECT json_group_array(value) FROM (
+                    SELECT value FROM (
+                        SELECT u.value AS value, MIN(u.ord) AS ord,
+                               EXISTS (SELECT 1 FROM json_each(@pinned) p WHERE substr(u.value, 1, length(p.value)) = p.value) AS pinned
+                        FROM (
+                            SELECT e.value AS value, e.key AS ord FROM json_each(chunks.Sources) e
+                            UNION ALL
+                            SELECT a.value, 1000000 + a.key FROM json_each(@sources) a
+                        ) u
+                        GROUP BY u.value
+                        ORDER BY pinned DESC, ord DESC
+                        LIMIT @max
+                    )
+                    ORDER BY ord
+                )
+            )
+            WHERE MemoryId = @memoryId
+            """;
+        cmd.Parameters.AddWithValue("@memoryId", memoryId);
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        cmd.Parameters.AddWithValue("@pinned", JsonSerializer.Serialize(this.options.PinnedSourcePrefixes));
+        cmd.Parameters.AddWithValue("@max", maxCount);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        using var cmd = this.connection.CreateCommand();
+        cmd.CommandText = """
+            UPDATE chunks SET Sources = (
+                SELECT json_group_array(value) FROM (
+                    SELECT e.value AS value FROM json_each(chunks.Sources) e
+                    WHERE e.value NOT IN (SELECT value FROM json_each(@sources))
+                    ORDER BY e.key
+                )
+            )
+            WHERE MemoryId = @memoryId
+            """;
+        cmd.Parameters.AddWithValue("@memoryId", memoryId);
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<IReadOnlyList<string>> FindMemoryIdsWithAnySourceAsync(IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        if (sources.Count == 0)
+        {
+            return [];
+        }
+
+        using var cmd = this.connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT DISTINCT c.MemoryId
+            FROM chunks c, json_each(c.Sources) s
+            WHERE c.ChunkIndex = 0
+            AND s.value IN (SELECT value FROM json_each(@sources))
+            ORDER BY c.MemoryId
+            """;
+        cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
+        var ids = new List<string>();
+        using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetString(0));
+        }
+
+        return ids;
+    }
+
+    private static List<string> ReadSources(SqliteDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? [] : JsonSerializer.Deserialize<List<string>>(reader.GetString(ordinal)) ?? [];
 
     public async Task UpdateMetadataAsync(string memoryId, string? title, List<string>? tags, DateTimeOffset updatedAt, CancellationToken cancellationToken = default)
     {
@@ -584,7 +706,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
 
         using var metaCmd = this.connection.CreateCommand();
         metaCmd.CommandText = """
-            SELECT Title, Tags, CreatedAt, UpdatedAt
+            SELECT Title, Tags, CreatedAt, UpdatedAt, Sources
             FROM chunks
             WHERE MemoryId = @memoryId AND ChunkIndex = 0
             """;
@@ -623,6 +745,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
                 Title = metaReader.IsDBNull(0) ? null : metaReader.GetString(0),
                 Content = string.Empty, // Will be filled by the caller
                 Tags = JsonSerializer.Deserialize<List<string>>(tagsJson ?? "[]") ?? [],
+                Sources = ReadSources(metaReader, 4),
                 CreatedAt = DateTimeOffset.Parse(metaReader.GetString(2)),
                 UpdatedAt = DateTimeOffset.Parse(metaReader.GetString(3)),
                 Score = score,
@@ -642,7 +765,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         using var cmd = this.connection.CreateCommand();
         cmd.CommandText = $"""
             SELECT c.MemoryId, vec_distance_cosine(v.Vector, @queryVector) AS distance,
-                   c.Title, c.Tags, c.CreatedAt, c.UpdatedAt
+                   c.Title, c.Tags, c.CreatedAt, c.UpdatedAt, c.Sources
             FROM chunks c
             CROSS JOIN chunks_vec v
             WHERE v.ChunkKey = c.MemoryId || ':' || c.ChunkIndex
@@ -680,6 +803,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
                 Title = reader.IsDBNull(2) ? null : reader.GetString(2),
                 Content = string.Empty, // Will be filled by the caller
                 Tags = JsonSerializer.Deserialize<List<string>>(reader.GetString(3)) ?? [],
+                Sources = ReadSources(reader, 6),
                 CreatedAt = DateTimeOffset.Parse(reader.GetString(4)),
                 UpdatedAt = DateTimeOffset.Parse(reader.GetString(5)),
                 Score = score,
