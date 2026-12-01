@@ -99,12 +99,21 @@ public sealed class MemoryServiceSourcesTests
     [Fact]
     public async Task AddSourcesAsync_Values_DelegatesAtomicUnionToStore()
     {
-        this.store.AddSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), 20, Arg.Any<CancellationToken>()).Returns(true);
+        this.store.AddSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), 20, Arg.Any<IReadOnlyCollection<string>?>(), Arg.Any<CancellationToken>()).Returns(true);
 
         Assert.True(await this.service.AddSourcesAsync("m1", ["a"], 20, Ct));
 
-        await this.store.Received(1).AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "a"), 20, Arg.Any<CancellationToken>());
+        await this.store.Received(1).AddSourcesAsync("m1", Arg.Is<IReadOnlyCollection<string>>(s => s.Single() == "a"), 20, Arg.Any<IReadOnlyCollection<string>?>(), Arg.Any<CancellationToken>());
         await this.store.DidNotReceiveWithAnyArgs().SetSourcesAsync(default!, default!, Ct);
+    }
+    [Fact]
+    public async Task AddSourcesAsync_EvictFirstPrefixes_PassedToStore()
+    {
+        this.store.AddSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), 20, Arg.Any<IReadOnlyCollection<string>?>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        await this.service.AddSourcesAsync("m1", ["a"], 20, ["ev_"], Ct);
+
+        await this.store.Received(1).AddSourcesAsync("m1", Arg.Any<IReadOnlyCollection<string>>(), 20, Arg.Is<IReadOnlyCollection<string>?>(p => p != null && p.Single() == "ev_"), Arg.Any<CancellationToken>());
     }
 
     [Fact]

@@ -56,7 +56,18 @@ public interface IMemoryStore
     /// Does not change <c>UpdatedAt</c>. Concurrent additions never lose each other.
     /// </summary>
     /// <returns>True when the memory exists.</returns>
-    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default);
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        this.AddSourcesAsync(memoryId, sources, maxCount, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="AddSourcesAsync(string, IReadOnlyCollection{string}, int, CancellationToken)"/> with a cap that
+    /// evicts by class: when over <paramref name="maxCount"/>, values starting with one of
+    /// <paramref name="evictFirstPrefixes"/> are dropped before every other value (oldest first within a class);
+    /// pinned-prefix values are never dropped before either. Still one atomic statement. Null or empty keeps the
+    /// oldest-first rule.
+    /// </summary>
+    /// <returns>True when the memory exists.</returns>
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, IReadOnlyCollection<string>? evictFirstPrefixes, CancellationToken cancellationToken = default);
 
     /// <summary>Atomically removes every value in <paramref name="sources"/> from a memory's sources (order kept).</summary>
     /// <returns>True when the memory exists.</returns>

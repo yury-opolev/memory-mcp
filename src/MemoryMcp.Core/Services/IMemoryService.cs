@@ -70,7 +70,15 @@ public interface IMemoryService
     /// <paramref name="maxCount"/>, oldest dropped). Does not re-embed or change <c>UpdatedAt</c>. Concurrent
     /// additions never lose each other. Returns true when the memory exists.
     /// </summary>
-    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default);
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        this.AddSourcesAsync(memoryId, sources, maxCount, null, cancellationToken);
+
+    /// <summary>
+    /// As above, but when over <paramref name="maxCount"/> values starting with one of
+    /// <paramref name="evictFirstPrefixes"/> (e.g. <c>ev_</c>) are dropped before every other value, oldest first within
+    /// a class; pinned-prefix values are never dropped before either. Null or empty keeps the oldest-first rule.
+    /// </summary>
+    Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, IReadOnlyCollection<string>? evictFirstPrefixes, CancellationToken cancellationToken = default);
 
     /// <summary>Atomically removes <paramref name="sources"/> from a memory's sources. Returns true when the memory exists.</summary>
     Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default);
