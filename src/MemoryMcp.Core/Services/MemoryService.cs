@@ -209,12 +209,15 @@ public class MemoryService : IMemoryService
         return this.store.FindMemoryIdsWithAnySourceAsync(sources, cancellationToken);
     }
 
-    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default)
+    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        this.AddSourcesAsync(memoryId, sources, maxCount, null, cancellationToken);
+
+    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, IReadOnlyCollection<string>? evictFirstPrefixes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sources);
         return sources.Count == 0
             ? this.store.ExistsAsync(memoryId, cancellationToken)
-            : this.store.AddSourcesAsync(memoryId, sources, maxCount, cancellationToken);
+            : this.store.AddSourcesAsync(memoryId, sources, maxCount, evictFirstPrefixes, cancellationToken);
     }
 
     public Task<bool> RemoveSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, CancellationToken cancellationToken = default)

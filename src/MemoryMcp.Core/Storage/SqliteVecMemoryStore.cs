@@ -390,7 +390,10 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
-    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default)
+    public Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, CancellationToken cancellationToken = default) =>
+        this.AddSourcesAsync(memoryId, sources, maxCount, null, cancellationToken);
+
+    public async Task<bool> AddSourcesAsync(string memoryId, IReadOnlyCollection<string> sources, int maxCount, IReadOnlyCollection<string>? evictFirstPrefixes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
@@ -399,20 +402,22 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         // One statement, so a concurrent addition cannot be lost between a read and a write. Existing values
         // keep their position; new ones follow in order; the oldest are dropped beyond maxCount. Values starting
         // with a pinned prefix rank before every other value when choosing what to keep, so they are only
-        // dropped when pinned values alone exceed maxCount.
+        // dropped when pinned values alone exceed maxCount. Among the rest, values with an evict-first prefix rank
+        // last (so they are dropped before any other value), then newest first.
         cmd.CommandText = """
             UPDATE chunks SET Sources = (
                 SELECT json_group_array(value) FROM (
                     SELECT value FROM (
                         SELECT u.value AS value, MIN(u.ord) AS ord,
-                               EXISTS (SELECT 1 FROM json_each(@pinned) p WHERE substr(u.value, 1, length(p.value)) = p.value) AS pinned
+                               EXISTS (SELECT 1 FROM json_each(@pinned) p WHERE substr(u.value, 1, length(p.value)) = p.value) AS pinned,
+                               EXISTS (SELECT 1 FROM json_each(@evict) x WHERE substr(u.value, 1, length(x.value)) = x.value) AS evictFirst
                         FROM (
                             SELECT e.value AS value, e.key AS ord FROM json_each(chunks.Sources) e
                             UNION ALL
                             SELECT a.value, 1000000 + a.key FROM json_each(@sources) a
                         ) u
                         GROUP BY u.value
-                        ORDER BY pinned DESC, ord DESC
+                        ORDER BY pinned DESC, evictFirst ASC, ord DESC
                         LIMIT @max
                     )
                     ORDER BY ord
@@ -423,6 +428,7 @@ public partial class SqliteVecMemoryStore : IMemoryStore, IDisposable
         cmd.Parameters.AddWithValue("@memoryId", memoryId);
         cmd.Parameters.AddWithValue("@sources", JsonSerializer.Serialize(sources));
         cmd.Parameters.AddWithValue("@pinned", JsonSerializer.Serialize(this.options.PinnedSourcePrefixes));
+        cmd.Parameters.AddWithValue("@evict", JsonSerializer.Serialize(evictFirstPrefixes ?? []));
         cmd.Parameters.AddWithValue("@max", maxCount);
         return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }

@@ -149,6 +149,61 @@ public sealed class SqliteVecMemoryStoreSourcesTests : IDisposable
     }
 
     [Fact]
+    public async Task AddSourcesAsync_EvictFirstPrefix_DropsThoseBeforeOthers()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["msg:1", "ev_1", "msg:2", "ev_2"]);
+
+        await this.store.AddSourcesAsync("m1", ["ev_3", "msg:3"], 4, ["ev_"], Ct);
+
+        Assert.Equal(["msg:1", "msg:2", "ev_3", "msg:3"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_EvictFirstPrefixOnly_NewEvidenceYieldsToOlderOthers()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["msg:1", "msg:2", "msg:3", "msg:4"]);
+
+        await this.store.AddSourcesAsync("m1", ["ev_9"], 4, ["ev_"], Ct);
+
+        Assert.Equal(["msg:1", "msg:2", "msg:3", "msg:4"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_NoEvictFirstPrefixes_KeepsOldestFirstRule()
+    {
+        await this.store.InitializeAsync(Ct);
+        await this.StoreAsync("m1", sources: ["msg:1", "ev_1", "msg:2", "ev_2"]);
+
+        await this.store.AddSourcesAsync("m1", ["ev_3", "msg:3"], 4, null, Ct);
+
+        Assert.Equal(["msg:2", "ev_2", "ev_3", "msg:3"], (await this.store.GetMemoryAsync("m1", Ct))!.Sources);
+    }
+
+    [Fact]
+    public async Task AddSourcesAsync_ConcurrentOwnerEditAndEvidenceOnFullMemory_KeepsMarkerAndMessages()
+    {
+        await this.store.InitializeAsync(Ct);
+        var full = new List<string> { "msg:1", "msg:2" };
+        full.AddRange(Enumerable.Range(1, 18).Select(i => $"ev_{i:D2}"));
+        await this.StoreAsync("m1", sources: full);
+
+        var adds = Enumerable.Range(0, 20)
+            .Select(i => i == 10
+                ? this.store.AddSourcesAsync("m1", ["owner-edit:2026-12-01"], 20, ["ev_"], Ct)
+                : this.store.AddSourcesAsync("m1", [$"ev_n{i:D2}"], 20, ["ev_"], Ct))
+            .ToArray();
+        await Task.WhenAll(adds);
+
+        var sources = (await this.store.GetMemoryAsync("m1", Ct))!.Sources;
+        Assert.Equal(20, sources.Count);
+        Assert.Contains("owner-edit:2026-12-01", sources);
+        Assert.Contains("msg:1", sources);
+        Assert.Contains("msg:2", sources);
+    }
+
+    [Fact]
     public async Task AddSourcesAsync_ManyMarkersBeyondTheCap_AllKept()
     {
         await this.store.InitializeAsync(Ct);
